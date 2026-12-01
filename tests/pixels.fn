@@ -1,0 +1,166 @@
+package pixels
+
+import std.bytes
+import texts
+
+fn image(width u64, height u64, stride u64, seed u64) own bytes.Bytes {
+    const made = bytes.NewBuilder(stride * height) else {
+        panic("builder")
+    }
+    var out = made
+    var state = seed
+    var index u64 = 0
+    while index < stride * height {
+        state = (state * 1103515245 + 12345) % 2147483648
+        // The builder was made with room for every byte.
+        discard out.WriteByte((state >> 16) & 3)
+        index += 1
+    }
+    const finished = out.Finish() else {
+        panic("finish")
+    }
+    finished
+}
+
+fn flipped(data bytes.Bytes, at u64) own bytes.Bytes {
+    const size = lengthOf(data)
+    const made = bytes.NewBuilder(size) else {
+        panic("builder")
+    }
+    var out = made
+    const head = data.Slice(0, at) else {
+        panic("slice")
+    }
+    const value = data.At(at) else {
+        panic("at")
+    }
+    const tail = data.Slice(at + 1, size) else {
+        panic("slice")
+    }
+    // The builder was made with room for every byte.
+    discard out.Write(head)
+    // As above.
+    discard out.WriteByte(value ^ 255)
+    // As above.
+    discard out.Write(tail)
+    const finished = out.Finish() else {
+        panic("finish")
+    }
+    finished
+}
+
+fn surface(width u32, height u32, data bytes.Bytes, stride u64) own Surface {
+    const made = NewSurface(width, height) else error {
+        panic(Describe(error))
+    }
+    var out = made
+    out.Load(data, stride) else error {
+        panic(Describe(error))
+    }
+    out
+}
+
+fn same(left Surface, right Surface) bool {
+    const one = left.Pixels() else {
+        return false
+    }
+    const other = right.Pixels() else {
+        return false
+    }
+    texts.Hex(one) == texts.Hex(other)
+}
+
+test "every tile is listed row by row, the last ones cut to the edge" {
+    var current = surface(300, 130, image(300, 130, 1208, 1), 1208)
+    const all = current.AllTiles(64) else error {
+        panic(Describe(error))
+    }
+    expect(all.Len() == 15 && all.X(14) == 4 && all.Y(14) == 2)
+    const edge = current.TileBytes(all, 14, 15) else error {
+        panic(Describe(error))
+    }
+    expect(edge == 44 * 4 * 2)
+    const whole = current.TileBytes(all, 0, 15) else error {
+        panic(Describe(error))
+    }
+    expect(whole == 300 * 130 * 4)
+}
+
+test "only changed tiles are listed and their rows carry the change" {
+    const first = image(300, 130, 1208, 2)
+    var current = surface(300, 130, first, 1208)
+    const madeBefore = NewSurface(300, 130) else error {
+        panic(Describe(error))
+    }
+    var previous = madeBefore
+    previous.CopyFrom(current) else error {
+        panic(Describe(error))
+    }
+    const none = current.ChangedTiles(previous, 64) else error {
+        panic(Describe(error))
+    }
+    expect(none.Len() == 0)
+    current.Load(flipped(first, 70 * 1208 + 290 * 4), 1208) else error {
+        panic(Describe(error))
+    }
+    const changed = current.ChangedTiles(previous, 64) else error {
+        panic(Describe(error))
+    }
+    expect(changed.Len() == 1 && changed.X(0) == 4 && changed.Y(0) == 1)
+    const encoded = changed.Encoded() else error {
+        panic(Describe(error))
+    }
+    expect(texts.Hex(encoded) == "00040001")
+    expect(!same(current, previous))
+    const rows = current.TileRows(changed, 0, 1) else error {
+        panic(Describe(error))
+    }
+    const read = TilesOf(encoded, 64) else error {
+        panic(Describe(error))
+    }
+    previous.PutTileRows(read, 0, 1, rows) else error {
+        panic(Describe(error))
+    }
+    expect(same(current, previous))
+}
+
+test "sizes and data that do not fit are refused" {
+    match NewSurface(0, 10) {
+        Ok(made): panic("made")
+        Err(error): {
+            expect(Describe(error) == "the pixels do not fit the surface")
+        }
+    }
+    const madeSmall = NewSurface(4, 4) else error {
+        panic(Describe(error))
+    }
+    var small = madeSmall
+    match small.Load(image(4, 3, 16, 3), 16) {
+        Ok: panic("loaded")
+        Err(error): {}
+    }
+    const odd = texts.FromHex("000100") else {
+        panic("hex")
+    }
+    match TilesOf(odd, 64) {
+        Ok(found): panic("read")
+        Err(error): {}
+    }
+    const far = texts.FromHex("00090000") else {
+        panic("hex")
+    }
+    const beyond = TilesOf(far, 64) else error {
+        panic(Describe(error))
+    }
+    match small.TileRows(beyond, 0, 1) {
+        Ok(found): panic("read")
+        Err(error): {}
+    }
+    const other = NewSurface(5, 4) else error {
+        panic(Describe(error))
+    }
+    match small.CopyFrom(other) {
+        Ok: panic("copied")
+        Err(error): {}
+    }
+}

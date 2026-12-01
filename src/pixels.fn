@@ -1,0 +1,386 @@
+package pixels
+
+import std.bytes
+
+extern c fn bufferNative(size u64) *u8 as pixels_buffer
+extern c fn releaseNative(buffer *u8) void as pixels_release
+extern c fn newNative(width u32, height u32, &handle u64) i32 as pixels_new
+extern c fn freeNative(handle u64) void as pixels_free
+extern c fn loadNative(
+    handle u64,
+    source *u8,
+    stride u64,
+    size u64
+) i32 as pixels_load
+extern c fn copyNative(to u64, from u64) i32 as pixels_copy
+extern c fn readNative(handle u64, out *u8) void as pixels_read
+extern c fn changedNative(
+    current u64,
+    previous u64,
+    tile u32,
+    all i32,
+    out *u8,
+    &count u64
+) i32 as pixels_changed
+extern c fn tileBytesNative(
+    handle u64,
+    tile u32,
+    tiles *u8,
+    from u64,
+    to u64,
+    &size u64
+) i32 as pixels_tile_bytes
+extern c fn tileRowsNative(
+    handle u64,
+    tile u32,
+    tiles *u8,
+    from u64,
+    to u64,
+    data *u8,
+    put i32
+) i32 as pixels_tile_rows
+
+// Tells why a surface could not do what was asked.
+enum Error {
+    // A size, a position or an amount of data does not fit the surface.
+    Invalid
+    // Memory ran out.
+    OutOfMemory
+}
+
+// Says in words what went wrong.
+fn Describe(error Error) String {
+    match error {
+        Invalid: "the pixels do not fit the surface"
+        OutOfMemory: "out of memory"
+    }
+}
+
+fn lengthOf(data bytes.Bytes) u64 {
+    const size = data.Len() else {
+        return 0
+    }
+    size
+}
+
+fn withRaw(data bytes.Bytes, size u64) Result<*u8, Error> {
+    // SAFETY: the buffer holds `size` bytes; the caller releases it.
+    unsafe {
+        const buffer = bufferNative(size)
+        const filled = data.CopyToRaw(buffer, size)
+        match filled {
+            Ok: {
+                return .Ok(buffer)
+            }
+            Err(problem): {
+                releaseNative(buffer)
+                return .Err(.Invalid)
+            }
+        }
+    }
+    .Err(.Invalid)
+}
+
+fn taken(buffer *u8, size u64) Result<own bytes.Bytes, Error> {
+    // SAFETY: `buffer` holds `size` bytes and is released here.
+    unsafe {
+        const copied = bytes.CopyFromRaw(buffer, size)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.OutOfMemory)
+        }
+        return .Ok(value)
+    }
+    .Err(.OutOfMemory)
+}
+
+// Tiles of a surface, each named by its column and row, as big-endian
+// 16-bit numbers, x then y, four bytes a tile.
+struct Tiles {
+    // Holds the side of a tile in pixels.
+    Size u32
+    coordinates own bytes.Bytes
+    count u64
+
+    // Counts the tiles.
+    fn Len(self) u64 {
+        self.count
+    }
+
+    fn part(self, index u64, offset u64) u64 {
+        const high = self.coordinates.At(index * 4 + offset) else {
+            return 0
+        }
+        const low = self.coordinates.At(index * 4 + offset + 1) else {
+            return 0
+        }
+        (high << 8) | low
+    }
+
+    // Returns the column of a tile.
+    fn X(self, index u64) u64 {
+        self.part(index, 0)
+    }
+
+    // Returns the row of a tile.
+    fn Y(self, index u64) u64 {
+        self.part(index, 2)
+    }
+
+    // Returns the coordinates, four bytes a tile.
+    fn Encoded(self) Result<own bytes.Bytes, Error> {
+        const copied = self.coordinates.Copy() else {
+            return .Err(.OutOfMemory)
+        }
+        .Ok(copied)
+    }
+}
+
+// Reads tiles from their coordinates, four bytes a tile; a length that
+// is not a multiple of four is Invalid.
+fn TilesOf(encoded bytes.Bytes, size u32) Result<own Tiles, Error> {
+    const length = lengthOf(encoded)
+    if length % 4 != 0 || size == 0 return .Err(.Invalid)
+    const copied = encoded.Copy() else {
+        return .Err(.OutOfMemory)
+    }
+    .Ok(own Tiles { Size = size coordinates = copied count = length / 4 })
+}
+
+// An image of 32-bit pixels, four bytes each, whose rows follow one
+// another with no gap; it starts out all zero.
+struct Surface {
+    handle u64
+    width u32
+    height u32
+
+    // Returns the width in pixels.
+    fn Width(self) u32 {
+        self.width
+    }
+
+    // Returns the height in pixels.
+    fn Height(self) u32 {
+        self.height
+    }
+
+    fn bytes(self) u64 {
+        u64.From(self.width) * u64.From(self.height) * 4
+    }
+
+    // Copies an image of the same size in, whose rows lie `stride` bytes
+    // apart.
+    fn Load(&self, data bytes.Bytes, stride u64) Result<void, Error> {
+        const size = lengthOf(data)
+        const buffer = withRaw(data, size) else error {
+            return .Err(error)
+        }
+        var code i32 = 1
+        // SAFETY: `buffer` holds `size` bytes until it is released here.
+        unsafe {
+            code = loadNative(self.handle, buffer, stride, size)
+            releaseNative(buffer)
+        }
+        if code != 0 return .Err(.Invalid)
+        .Ok
+    }
+
+    // Copies the pixels of a surface of the same size.
+    fn CopyFrom(&self, other Surface) Result<void, Error> {
+        if copyNative(self.handle, other.handle) != 0 return .Err(.Invalid)
+        .Ok
+    }
+
+    // Returns all the pixels, row after row.
+    fn Pixels(self) Result<own bytes.Bytes, Error> {
+        const size = self.bytes()
+        // SAFETY: `buffer` holds the whole surface until `taken` frees it.
+        unsafe {
+            const buffer = bufferNative(size)
+            readNative(self.handle, buffer)
+            return taken(buffer, size)
+        }
+        .Err(.OutOfMemory)
+    }
+
+    fn tiles(
+        self,
+        previous Surface,
+        size u32,
+        all bool
+    ) Result<own Tiles, Error> {
+        if size == 0 return .Err(.Invalid)
+        const side = u64.From(size)
+        const across = (u64.From(self.width) + side - 1) / side
+        const down = (u64.From(self.height) + side - 1) / side
+        const room = across * down * 4
+        var count u64 = 0
+        var every i32 = 0
+        if all {
+            every = 1
+        }
+        // SAFETY: `buffer` has room for every tile until `taken` frees it.
+        unsafe {
+            const buffer = bufferNative(room)
+            const code = changedNative(
+                self.handle,
+                previous.handle,
+                size,
+                every,
+                buffer,
+                &count
+            )
+            if code != 0 {
+                releaseNative(buffer)
+                return .Err(.Invalid)
+            }
+            const listed = taken(buffer, count * 4) else error {
+                return .Err(error)
+            }
+            return .Ok(
+                own Tiles { Size = size coordinates = listed count = count }
+            )
+        }
+        .Err(.OutOfMemory)
+    }
+
+    // Lists the tiles, `size` pixels square and counted from the top
+    // left, in which this surface differs from another of the same size,
+    // row by row.
+    fn ChangedTiles(self, previous Surface, size u32) Result<own Tiles, Error> {
+        self.tiles(previous, size, false)
+    }
+
+    // Lists every tile, `size` pixels square, row by row.
+    fn AllTiles(self, size u32) Result<own Tiles, Error> {
+        self.tiles(self, size, true)
+    }
+
+    fn rows(
+        self,
+        tiles Tiles,
+        from u64,
+        to u64,
+        &size u64
+    ) Result<*u8, Error> {
+        if from > to || to > tiles.count return .Err(.Invalid)
+        const listed = withRaw(tiles.coordinates, tiles.count * 4) else error {
+            return .Err(error)
+        }
+        // SAFETY: `listed` holds the coordinates; released on failure.
+        unsafe {
+            const code = tileBytesNative(
+                self.handle,
+                tiles.Size,
+                listed,
+                from,
+                to,
+                &size
+            )
+            if code != 0 {
+                releaseNative(listed)
+                return .Err(.Invalid)
+            }
+        }
+        .Ok(listed)
+    }
+
+    // Returns the rows of tiles `from` up to `to`, tile after tile and
+    // row after row within a tile.
+    fn TileRows(
+        self,
+        tiles Tiles,
+        from u64,
+        to u64
+    ) Result<own bytes.Bytes, Error> {
+        var size u64 = 0
+        const listed = self.rows(tiles, from, to, &size) else error {
+            return .Err(error)
+        }
+        // SAFETY: `listed` and `buffer` live until released here.
+        unsafe {
+            const buffer = bufferNative(size)
+            const code = tileRowsNative(
+                self.handle,
+                tiles.Size,
+                listed,
+                from,
+                to,
+                buffer,
+                0
+            )
+            releaseNative(listed)
+            if code != 0 {
+                releaseNative(buffer)
+                return .Err(.Invalid)
+            }
+            return taken(buffer, size)
+        }
+        .Err(.OutOfMemory)
+    }
+
+    // Counts the bytes the rows of tiles `from` up to `to` hold.
+    fn TileBytes(self, tiles Tiles, from u64, to u64) Result<u64, Error> {
+        var size u64 = 0
+        const listed = self.rows(tiles, from, to, &size) else error {
+            return .Err(error)
+        }
+        // SAFETY: `listed` is released here.
+        unsafe {
+            releaseNative(listed)
+        }
+        .Ok(size)
+    }
+
+    // Writes the rows of tiles `from` up to `to` in, laid out as TileRows
+    // returns them; `data` must hold exactly that many bytes.
+    fn PutTileRows(
+        &self,
+        tiles Tiles,
+        from u64,
+        to u64,
+        data bytes.Bytes
+    ) Result<void, Error> {
+        var size u64 = 0
+        const listed = self.rows(tiles, from, to, &size) else error {
+            return .Err(error)
+        }
+        // SAFETY: `listed` and `buffer` live until released here.
+        unsafe {
+            if lengthOf(data) != size {
+                releaseNative(listed)
+                return .Err(.Invalid)
+            }
+            const buffer = withRaw(data, size) else error {
+                releaseNative(listed)
+                return .Err(error)
+            }
+            const code = tileRowsNative(
+                self.handle,
+                tiles.Size,
+                listed,
+                from,
+                to,
+                buffer,
+                1
+            )
+            releaseNative(listed)
+            releaseNative(buffer)
+            if code != 0 return .Err(.Invalid)
+        }
+        .Ok
+    }
+
+    fn drop(&self) void {
+        if self.handle == 0 return
+        freeNative(self.handle)
+        self.handle = 0
+    }
+}
+
+// Makes a surface of a width and a height from 1 to 65535, all zero.
+fn NewSurface(width u32, height u32) Result<own Surface, Error> {
+    var handle u64 = 0
+    if newNative(width, height, &handle) != 0 return .Err(.Invalid)
+    .Ok(own Surface { handle = handle width = width height = height })
+}
