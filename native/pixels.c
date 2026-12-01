@@ -264,3 +264,43 @@ int32_t pixels_strided(uint64_t handle, uint8_t *out, uint64_t stride) {
     }
     return 0;
 }
+
+/* Swaps the first and third byte of every pixel of `height` rows of
+ * `width` pixels lying `stride` bytes apart; the bytes after each row
+ * are left as they are. */
+int32_t pixels_swap_red_blue(uint8_t *data, uint64_t size, uint32_t width,
+                             uint32_t height, uint64_t stride) {
+    uint64_t row = (uint64_t)width * 4;
+    if (stride < row || (height > 0 && (height - 1) * stride + row > size)) {
+        return 1;
+    }
+    for (uint32_t y = 0; y < height; y++) {
+        uint8_t *at = data + (size_t)y * stride;
+        for (uint32_t x = 0; x < width; x++, at += 4) {
+            uint8_t first = at[0];
+            at[0] = at[2];
+            at[2] = first;
+        }
+    }
+    return 0;
+}
+
+/* Copies the rectangle at `x`, `y` of `width` by `height` pixels out of
+ * rows lying `stride` bytes apart into rows with no gap. */
+int32_t pixels_crop(const uint8_t *data, uint64_t size, uint64_t stride,
+                    uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+                    uint8_t *out) {
+    uint64_t row = (uint64_t)width * 4;
+    uint64_t left = (uint64_t)x * 4;
+    if (left + row > stride) {
+        return 1;
+    }
+    if (height > 0 && ((uint64_t)y + height - 1) * stride + left + row > size) {
+        return 1;
+    }
+    for (uint32_t line = 0; line < height; line++) {
+        memcpy(out + (size_t)line * row,
+               data + ((size_t)y + line) * stride + left, row);
+    }
+    return 0;
+}

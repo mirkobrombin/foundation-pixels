@@ -64,6 +64,23 @@ extern c fn tileRowsNative(
     data *u8,
     put i32
 ) i32 as pixels_tile_rows
+extern c fn swapNative(
+    data *u8,
+    size u64,
+    width u32,
+    height u32,
+    stride u64
+) i32 as pixels_swap_red_blue
+extern c fn cropNative(
+    data *u8,
+    size u64,
+    stride u64,
+    x u32,
+    y u32,
+    width u32,
+    height u32,
+    out *u8
+) i32 as pixels_crop
 
 // Tells why a surface could not do what was asked.
 enum Error {
@@ -482,4 +499,63 @@ fn NewSurface(width u32, height u32) Result<own Surface, Error> {
     var handle u64 = 0
     if newNative(width, height, &handle) != 0 return .Err(.Invalid)
     .Ok(own Surface { handle = handle width = width height = height })
+}
+
+// Swaps red and blue in `height` rows of `width` pixels lying `stride`
+// bytes apart, turning pixels stored red first into pixels stored blue
+// first and back. The bytes after each row are copied as they are.
+fn SwapRedBlue(
+    data bytes.Bytes,
+    width u32,
+    height u32,
+    stride u64
+) Result<own bytes.Bytes, Error> {
+    const size = lengthOf(data)
+    const raw = withRaw(data, size) else error {
+        return .Err(error)
+    }
+    // SAFETY: `raw` holds `size` bytes; the call checks the rows fit.
+    unsafe {
+        if swapNative(raw, size, width, height, stride) != 0 {
+            releaseNative(raw)
+            return .Err(.Invalid)
+        }
+    }
+    taken(raw, size)
+}
+
+// Copies the rectangle at `x`, `y` of `width` by `height` pixels out of
+// rows lying `stride` bytes apart, into rows with no gap between them.
+fn Crop(
+    data bytes.Bytes,
+    stride u64,
+    area Area
+) Result<own bytes.Bytes, Error> {
+    const size = lengthOf(data)
+    const out = u64.From(area.Width) * 4 * u64.From(area.Height)
+    const raw = withRaw(data, size) else error {
+        return .Err(error)
+    }
+    // The call checks that the rectangle lies within the rows.
+    // SAFETY: `raw` holds `size` bytes and `buffer` holds `out` bytes.
+    unsafe {
+        const buffer = bufferNative(out)
+        const code = cropNative(
+            raw,
+            size,
+            stride,
+            area.X,
+            area.Y,
+            area.Width,
+            area.Height,
+            buffer
+        )
+        releaseNative(raw)
+        if code != 0 {
+            releaseNative(buffer)
+            return .Err(.Invalid)
+        }
+        return taken(buffer, out)
+    }
+    .Err(.Invalid)
 }

@@ -266,3 +266,44 @@ test "an image is copied as it is or scaled to the nearest pixel" {
         Err(error): {}
     }
 }
+
+test "red and blue swap in every pixel and nowhere else" {
+    const rows = texts.FromHex(
+        "010203040506070899999999" + "0a0b0c0d0e0f101188888888"
+    ) else {
+        panic("hex")
+    }
+    const swapped = SwapRedBlue(rows, 2, 2, 12) else {
+        panic("swap")
+    }
+    const first = "030201040706050899999999"
+    expect(texts.Hex(swapped) == first + "0c0b0a0d100f0e1188888888")
+    match SwapRedBlue(rows, 4, 2, 12) {
+        Ok(found): panic("rows longer than the stride were swapped")
+        Err(error): {}
+    }
+    match SwapRedBlue(rows, 2, 3, 12) {
+        Ok(found): panic("more rows than the data holds were swapped")
+        Err(error): {}
+    }
+}
+
+test "a rectangle is cut out of padded rows" {
+    const rows = texts.FromHex(
+        "000000001111111122222222ffffffff" + "333333334444444455555555ffffffff"
+    ) else {
+        panic("hex")
+    }
+    const cut = Crop(rows, 16, Area { X = 1 Y = 0 Width = 2 Height = 2 }) else {
+        panic("crop")
+    }
+    expect(texts.Hex(cut) == "1111111122222222" + "4444444455555555")
+    match Crop(rows, 16, Area { X = 2 Y = 0 Width = 3 Height = 1 }) {
+        Ok(found): panic("a rectangle past the row was cut")
+        Err(error): {}
+    }
+    match Crop(rows, 16, Area { X = 0 Y = 1 Width = 1 Height = 2 }) {
+        Ok(found): panic("a rectangle past the last row was cut")
+        Err(error): {}
+    }
+}

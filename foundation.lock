@@ -1,6 +1,6 @@
 format foundation.lock/v1
-root pixels 0.1.1
+root pixels 0.1.2
 target linux
-foreign c pixels-native 0.1.1 path native abi c/v1 sha256:f2728c648e7b9075fdfd6876a4da693ebaf92eb87e233525513acd6022c22e1e
+foreign c pixels-native 0.1.2 path native abi c/v1 sha256:594ee3c0c3c492ec27cd23bb2a158737233afdb3e5d3d7b6728f576925147dd2
 package texts 0.1.10 sha256:97d0feefaf134bf1433d5f47a35e7d445bd59e39d1b589bfd3e10bf91e3e88d3 registry foundation
 edge pixels texts
