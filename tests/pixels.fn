@@ -164,3 +164,105 @@ test "sizes and data that do not fit are refused" {
         Err(error): {}
     }
 }
+
+fn pixelAt(data bytes.Bytes, offset u64) u64 {
+    const low = data.At(offset) else {
+        panic("at")
+    }
+    const high = data.At(offset + 3) else {
+        panic("at")
+    }
+    low + high * 256
+}
+
+test "fills are cut to the surface and stored lowest byte first" {
+    const madeTarget = NewSurface(4, 3) else error {
+        panic(Describe(error))
+    }
+    var target = madeTarget
+    target.Fill(-1, 1, 3, 9, 4278190081)
+    const filled = target.Pixels() else {
+        panic("pixels")
+    }
+    const blank = "00000000000000000000000000000000"
+    const line = "010000ff010000ff0000000000000000"
+    expect(texts.Hex(filled) == blank + line + line)
+    expect(pixelAt(filled, 16) == 65281)
+    target.Clear()
+    const cleared = target.Pixels() else {
+        panic("pixels")
+    }
+    expect(texts.Hex(cleared) == blank + blank + blank)
+}
+
+test "an image is copied as it is or scaled to the nearest pixel" {
+    const madeTarget = NewSurface(4, 4) else error {
+        panic(Describe(error))
+    }
+    var target = madeTarget
+    const small = image(2, 2, 8, 9)
+    const middle = Area { X = 1 Y = 1 Width = 2 Height = 2 }
+    target.DrawFitted(small, 2, 2, middle) else error {
+        panic(Describe(error))
+    }
+    const copied = target.Pixels() else {
+        panic("pixels")
+    }
+    const first = small.Slice(0, 8) else {
+        panic("slice")
+    }
+    const placed = copied.Slice(20, 28) else {
+        panic("slice")
+    }
+    expect(texts.Hex(placed) == texts.Hex(first))
+    const whole = Area { X = 0 Y = 0 Width = 4 Height = 4 }
+    target.DrawFitted(small, 2, 2, whole) else error {
+        panic(Describe(error))
+    }
+    const scaled = target.Pixels() else {
+        panic("pixels")
+    }
+    const corner = small.Slice(0, 4) else {
+        panic("slice")
+    }
+    const right = small.Slice(4, 8) else {
+        panic("slice")
+    }
+    const topLeft = scaled.Slice(0, 8) else {
+        panic("slice")
+    }
+    const topRight = scaled.Slice(8, 16) else {
+        panic("slice")
+    }
+    expect(texts.Hex(topLeft) == texts.Hex(corner) + texts.Hex(corner))
+    expect(texts.Hex(topRight) == texts.Hex(right) + texts.Hex(right))
+    const past = Area { X = 3 Y = 0 Width = 2 Height = 2 }
+    match target.DrawFitted(small, 2, 2, past) {
+        Ok: panic("drew past the edge")
+        Err(error): {}
+    }
+    const wide = Area { X = 0 Y = 0 Width = 3 Height = 2 }
+    match target.DrawFitted(small, 3, 2, wide) {
+        Ok: panic("drew more than the image holds")
+        Err(error): {}
+    }
+    const padded = target.Strided(20) else {
+        panic("strided")
+    }
+    expect(lengthOf(padded) == 80)
+    const gap = padded.Slice(16, 20) else {
+        panic("slice")
+    }
+    expect(texts.Hex(gap) == "00000000")
+    const second = padded.Slice(20, 36) else {
+        panic("slice")
+    }
+    const packed = scaled.Slice(16, 32) else {
+        panic("slice")
+    }
+    expect(texts.Hex(second) == texts.Hex(packed))
+    match target.Strided(8) {
+        Ok(found): panic("a stride shorter than a row was taken")
+        Err(error): {}
+    }
+}

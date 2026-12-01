@@ -7,6 +7,10 @@ sharing codec is built from.
 - `NewSurface` makes an image, all zero; `Load` copies one in from bytes whose rows lie `stride`
   bytes apart, as a captured screen or a mapped buffer lays them out. `Pixels` copies it out,
   row after row with no gap, and `CopyFrom` takes another surface of the same size.
+- `Fill` paints a rectangle cut to the image, `Clear` zeroes it, and `DrawFitted` puts an image
+  into an `Area`, copied as it is when the sizes match and scaled to the nearest pixel otherwise.
+  `Strided` copies the image out with rows a given number of bytes apart, as a framebuffer with
+  padded rows wants it.
 - `ChangedTiles` lists the square tiles in which two surfaces differ and `AllTiles` lists every
   tile, row by row; a tile is named by its column and row, stored as big-endian 16-bit numbers,
   four bytes a tile, which `Tiles.Encoded` returns and `TilesOf` reads back.
@@ -16,7 +20,7 @@ sharing codec is built from.
 ## Use
 
 ```
-dependency pixels ^0.1.0 registry foundation
+dependency pixels ^0.1.1 registry foundation
 ```
 
 ```foundation

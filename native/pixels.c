@@ -187,3 +187,80 @@ int32_t pixels_tile_rows(uint64_t handle, uint32_t tile, const uint8_t *tiles,
     }
     return 0;
 }
+
+/* Fills a rectangle, cut to the surface, with one pixel value stored
+ * little-endian. */
+void pixels_fill(uint64_t handle, int64_t x0, int64_t y0, int64_t w, int64_t h,
+                 uint32_t color) {
+    pixels_surface *surface = surface_of(handle);
+    int64_t left = x0 < 0 ? 0 : x0;
+    int64_t top = y0 < 0 ? 0 : y0;
+    int64_t right = x0 + w;
+    int64_t bottom = y0 + h;
+    uint8_t value[4] = {(uint8_t)color, (uint8_t)(color >> 8),
+                        (uint8_t)(color >> 16), (uint8_t)(color >> 24)};
+    if (right > (int64_t)surface->width) {
+        right = surface->width;
+    }
+    if (bottom > (int64_t)surface->height) {
+        bottom = surface->height;
+    }
+    for (int64_t y = top; y < bottom; y++) {
+        uint8_t *row = surface->pix + (size_t)y * surface->width * 4;
+        for (int64_t x = left; x < right; x++) {
+            memcpy(row + x * 4, value, 4);
+        }
+    }
+}
+
+void pixels_clear(uint64_t handle) {
+    pixels_surface *surface = surface_of(handle);
+    memset(surface->pix, 0, (size_t)surface->width * surface->height * 4);
+}
+
+/* Draws an image of `width` by `height` pixels, packed rows, into the
+ * rectangle at `x`, `y` of `fit_w` by `fit_h`: copied as it is when the
+ * sizes match, otherwise each pixel takes the nearest source pixel. */
+int32_t pixels_draw(uint64_t handle, const uint8_t *source, uint64_t size,
+                    uint32_t width, uint32_t height, uint32_t x, uint32_t y,
+                    uint32_t fit_w, uint32_t fit_h) {
+    pixels_surface *surface = surface_of(handle);
+    uint64_t row = (uint64_t)width * 4;
+    if (width == 0 || height == 0 || size < row * height ||
+        (uint64_t)x + fit_w > surface->width ||
+        (uint64_t)y + fit_h > surface->height) {
+        return 1;
+    }
+    uint64_t stride = (uint64_t)surface->width * 4;
+    if (fit_w == width && fit_h == height) {
+        for (uint32_t line = 0; line < height; line++) {
+            memcpy(surface->pix + (y + line) * stride + (uint64_t)x * 4,
+                   source + line * row, row);
+        }
+        return 0;
+    }
+    for (uint32_t line = 0; line < fit_h; line++) {
+        uint64_t from = (uint64_t)line * height / fit_h;
+        uint8_t *to = surface->pix + (y + line) * stride + (uint64_t)x * 4;
+        const uint8_t *picked = source + from * row;
+        for (uint32_t column = 0; column < fit_w; column++) {
+            uint64_t across = (uint64_t)column * width / fit_w;
+            memcpy(to + (uint64_t)column * 4, picked + across * 4, 4);
+        }
+    }
+    return 0;
+}
+
+/* Writes the rows `stride` bytes apart, the bytes between rows zero. */
+int32_t pixels_strided(uint64_t handle, uint8_t *out, uint64_t stride) {
+    pixels_surface *surface = surface_of(handle);
+    uint64_t row = (uint64_t)surface->width * 4;
+    if (stride < row) {
+        return 1;
+    }
+    memset(out, 0, (size_t)(stride * surface->height));
+    for (uint32_t y = 0; y < surface->height; y++) {
+        memcpy(out + (size_t)y * stride, surface->pix + (size_t)y * row, row);
+    }
+    return 0;
+}

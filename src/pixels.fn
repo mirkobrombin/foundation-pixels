@@ -14,6 +14,31 @@ extern c fn loadNative(
 ) i32 as pixels_load
 extern c fn copyNative(to u64, from u64) i32 as pixels_copy
 extern c fn readNative(handle u64, out *u8) void as pixels_read
+extern c fn fillNative(
+    handle u64,
+    x i64,
+    y i64,
+    width i64,
+    height i64,
+    color u32
+) void as pixels_fill
+extern c fn clearNative(handle u64) void as pixels_clear
+extern c fn drawNative(
+    handle u64,
+    source *u8,
+    size u64,
+    width u32,
+    height u32,
+    x u32,
+    y u32,
+    fitWidth u32,
+    fitHeight u32
+) i32 as pixels_draw
+extern c fn stridedNative(
+    handle u64,
+    out *u8,
+    stride u64
+) i32 as pixels_strided
 extern c fn changedNative(
     current u64,
     previous u64,
@@ -147,6 +172,18 @@ fn TilesOf(encoded bytes.Bytes, size u32) Result<own Tiles, Error> {
     .Ok(own Tiles { Size = size coordinates = copied count = length / 4 })
 }
 
+// A rectangle of a surface.
+struct Area {
+    // Holds the left edge.
+    X u32
+    // Holds the top edge.
+    Y u32
+    // Holds the width.
+    Width u32
+    // Holds the height.
+    Height u32
+}
+
 // An image of 32-bit pixels, four bytes each, whose rows follow one
 // another with no gap; it starts out all zero.
 struct Surface {
@@ -201,6 +238,68 @@ struct Surface {
             return taken(buffer, size)
         }
         .Err(.OutOfMemory)
+    }
+
+    // Returns all the pixels with rows `stride` bytes apart, as a screen
+    // with padded rows lays them out, the bytes between rows zero.
+    fn Strided(self, stride u64) Result<own bytes.Bytes, Error> {
+        if stride < u64.From(self.width) * 4 return .Err(.Invalid)
+        const size = stride * u64.From(self.height)
+        // SAFETY: `buffer` holds `size` bytes until `taken` frees it.
+        unsafe {
+            const buffer = bufferNative(size)
+            if stridedNative(self.handle, buffer, stride) != 0 {
+                releaseNative(buffer)
+                return .Err(.Invalid)
+            }
+            return taken(buffer, size)
+        }
+        .Err(.OutOfMemory)
+    }
+
+    // Fills a rectangle, cut to the surface, with one pixel value, its
+    // lowest byte first.
+    fn Fill(&self, x i64, y i64, width i64, height i64, color u32) void {
+        fillNative(self.handle, x, y, width, height, color)
+    }
+
+    // Sets every pixel to zero.
+    fn Clear(&self) void {
+        clearNative(self.handle)
+    }
+
+    // Draws an image with packed rows into a rectangle of the surface:
+    // copied as it is when the sizes match, otherwise each pixel takes
+    // the nearest pixel of the image.
+    fn DrawFitted(
+        &self,
+        data bytes.Bytes,
+        width u32,
+        height u32,
+        area Area
+    ) Result<void, Error> {
+        const size = lengthOf(data)
+        const buffer = withRaw(data, size) else error {
+            return .Err(error)
+        }
+        var code i32 = 1
+        // SAFETY: `buffer` holds `size` bytes until it is released here.
+        unsafe {
+            code = drawNative(
+                self.handle,
+                buffer,
+                size,
+                width,
+                height,
+                area.X,
+                area.Y,
+                area.Width,
+                area.Height
+            )
+            releaseNative(buffer)
+        }
+        if code != 0 return .Err(.Invalid)
+        .Ok
     }
 
     fn tiles(
